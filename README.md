@@ -1,122 +1,184 @@
 # RTSPtoHLSLL
 
-### Description
+Serve RTSP cameras as Low-Latency HLS: about one second behind the
+camera in browsers and on iPhones, plain HLS for every other player. The
+server repackages the camera's H.264/H.265 and AAC into fragmented MP4
+parts and segments without decoding them. One small Go binary, no ffmpeg,
+HTTPS with Let's Encrypt built in.
 
+> Sub-second latency: [RTSPtoWebRTC](https://github.com/deepch/RTSPtoWebRTC)
+> or [RTSPtoWSMP4f](https://github.com/deepch/RTSPtoWSMP4f). Classic HLS
+> with longer segments for CDNs: [RTSPtoHLS](https://github.com/deepch/RTSPtoHLS).
 
-RTSP Stream to WebBrowser over HLS Low Latency
+<p align="center">
+  <img src="doc/img/desktop-player.jpg" alt="Player in a desktop browser" width="74%">
+  &nbsp;
+  <img src="doc/img/mobile-player.jpg" alt="Player on a phone" width="22%">
+</p>
 
-full native! not use ffmpeg or gstreamer
+- **Low-Latency HLS.** 0.2 s parts, blocking playlist reloads and preload
+  hints: hls.js, Safari, iPhones, AVPlayer and ExoPlayer play about 1 s
+  behind the camera. Other players (VLC, ffmpeg, TVs) play the same
+  playlist as ordinary HLS.
+- **H.264, H.265, AAC, Opus** in fMP4 (CMAF) segments that start at key
+  frames. G.711 audio is dropped and the video still plays.
+- **HTTPS and HTTP/2** with a Let's Encrypt certificate (`http_server_name`)
+  or your own; HTTP keeps working next to it.
+- **On demand.** A camera is packaged only while someone fetches its
+  playlist, and on-demand cameras are disconnected 20 s later.
+- **Built-in player.** Camera list, play by URL, grid, embed mode, sound,
+  snapshot, PiP; CORS for players on other sites.
 
-### 1. you need https!!!
-### 2. work in progress!!!
-### 3. unstable!!!
+| Guide | Architecture | API |
+|---|---|---|
+| [install, recipes, players, embedding, troubleshooting](doc/guide.md) | [diagrams of the data flow and lifecycle](doc/architecture.md) | [playlist and segment URLs, errors, examples](doc/api.md) |
 
-### Limitations
+## Quick start
 
-1) This is a temporary project that's not finished yet.
-2) For low latency hls to work well on IOS, you need https without it, you get regular HLS!
-3) Remember this is not a production project this is an example.
+Requires Go 1.26 or newer.
 
-Video Codecs Supported: H264 / H265 (H265 only IE or Safari)
-
-Audio Codecs Supported: AAC
-### Download Source
-
-1. Download source
-   ```bash 
-   $ git clone https://github.com/deepch/RTSPtoHLSLL  
-   ```
-3. CD to Directory
-   ```bash
-    $ cd RTSPtoHLSLL/
-   ```
-4. Test Run
-   ```bash
-    $ GO111MODULE=on go run *.go
-   ```
-5. Open Browser
-    ```bash
-    open web browser https://you_domain.com or not recommendet (http://127.0.0.1:8083)
-    ```
-   
-### Get started (configure)
-Open config file and edit
-
-1) Go to source directory 
-   ```bash
-   $GOPATH/src/github.com/deepch/RTSPtoHLSLL/
-   ```
-2) open file config.json to edit mcedit nano or other text editor
-      ```bash
-   mcedit config.json
-   ```
-
-1) Configure you DNS name, need domain (example.com) and external IP (white) 
-   ######(if you skip this step it may work as hls without LL as it requires http 2.0)
-2) Configure you dns name
-   ```json
-   {"server": {
-      "http_server_name": "example.com",
-      "http_port":        ":80",
-      "https_port":       ":443"
-   }}
-   ```
-3) If you know exactly the FPS of your stream, it is better to specify it in the config.
-
-#### fps_mode
 ```bash
-   fixed  - read config value fps 
-   sdp    - read fps send by camera sdp
-   sps    - read fps over sps vui 
-   probe  - cal fps over interval (default)
-   pts    - use pts unstable ;(  
+git clone https://github.com/deepch/RTSPtoHLSLL
+cd RTSPtoHLSLL
+# put your camera URL into config.json
+go run .
 ```
-   ####example
+
+Open <http://127.0.0.1:8083>, or play
+`http://127.0.0.1:8083/stream/hls/{name}/index.m3u8` in any HLS player.
+The web UI is embedded into the binary:
+
+```bash
+CGO_ENABLED=0 go build -o rtsptohlsll .
+./rtsptohlsll -config /etc/rtsptohlsll.json
+```
+
+Docker:
+
+```bash
+docker build -t rtsptohlsll .
+docker run -p 8083:8083 -v $PWD/config.json:/app/config.json rtsptohlsll
+```
+
+## How it works
+
+```mermaid
+flowchart LR
+    cam["camera"] -- "RTSP" --> hub["relay.Hub<br/>one session per camera"]
+    hub --> mux["hls.Muxer<br/>fMP4 segments"]
+    mux -- "index.m3u8" --> p1["browser / TV / VLC"]
+    mux -- "seg/N.m4s" --> p2["browser / TV / VLC"]
+```
+
+1. A player asks for `index.m3u8`. The first request starts packaging the
+   stream (and connects an on-demand camera); it is answered once the
+   first segment exists.
+2. Every packet goes into a [vdk `format/hls`](https://github.com/deepch/vdk)
+   muxer. A segment ends at the first key frame after `segment_duration`,
+   so each one starts with a key frame and plays on its own.
+3. Inside a segment, a part is published every `part_duration`. Players
+   ask for the next part before it exists (`_HLS_msn`/`_HLS_part`, preload
+   hint) and the server answers as soon as it is written.
+4. When nobody has requested anything for 30 s the packaging stops.
+
+| Package | Job |
+|---|---|
+| `internal/config` | `config.json`: parse, defaults, validation |
+| `internal/server` | pages, playlists and segments, one HLS session per watched stream |
+| vdk `av/relay` | RTSP sessions, reconnects, fan-out |
+| vdk `format/hls` | segmenting, playlists, LL-HLS parts and blocking reloads |
+
+## Configuration
+
 ```json
-   {"streams": {
-      "H264_AAC": {
-          "on_demand": false,
-          "url": "rtsp://171.25.232.20/d7b92541b4914c8e98104cba907864f8",
-          "fps_mode": "probe",
-          "fps_probe_time": 2,
-          "fps": 25
-      }
-   }}
-   ```
-
-## Run
-
-1. Run source code
-```bash
-$ go run .
+{
+  "server": {
+    "http_port": ":8083",
+    "cross_origin_domains": [],
+    "segment_duration": 1,
+    "segments": 6,
+    "part_duration": 0.2,
+    "https_port": "",
+    "http_server_name": "",
+    "tls_cert_file": "",
+    "tls_key_file": ""
+  },
+  "streams": {
+    "garage": {
+      "url": "rtsp://user:password@192.168.1.10:554/Streaming/Channels/101",
+      "on_demand": true,
+      "disable_audio": false,
+      "udp": false,
+      "insecure_tls": false,
+      "debug": false
+    }
+  }
+}
 ```
 
-2. Build source code
+| Key | Meaning |
+|---|---|
+| `http_port` | listen address, `:8083` or `127.0.0.1:8083` |
+| `cross_origin_domains` | origins allowed to load the playlists from other sites (CORS). Empty: any origin |
+| `segment_duration` | minimum segment length in seconds, 0.5–30, default 1. A segment ends at the first key frame after it, so the camera's key frame interval matters too |
+| `segments` | segments in the playlist, 2–100, default 6 |
+| `part_duration` | LL-HLS part length in seconds, 0.1 to half the segment, default 0.2 |
+| `https_port` | HTTPS listen address, e.g. `:443`. Empty: HTTP only |
+| `http_server_name` | domain name(s), comma-separated, to get a Let's Encrypt certificate for. Browse by this name, not by IP |
+| `cert_cache` | directory for Let's Encrypt certificates, default `certs` |
+| `tls_cert_file`, `tls_key_file` | your own PEM certificate and key instead of Let's Encrypt |
+| `url` | `rtsp://` or `rtsps://` URL. Percent-encode special characters in the password (`@` → `%40`). Vendor URLs: [guide](doc/guide.md#camera-urls) |
+| `on_demand` | connect to the camera only while somebody watches |
+| `disable_audio` | do not set up the audio track |
+| `udp` | ask the camera for RTP over UDP instead of TCP |
+| `insecure_tls` | `rtsps://`: accept the camera's self-signed certificate |
+| `debug` | log the RTSP dialogue |
+
+Unknown keys are reported at start-up. Without a config file the server
+starts with no cameras (play by URL only); `-listen :8083` sets the
+address, `-config path` selects the file.
+
+## Endpoints
+
+| Request | Answer |
+|---|---|
+| `GET /stream/hls/{name}/index.m3u8` | the playlist; `init.mp4`, `seg/N.m4s` and `part/N.M.m4s` next to it |
+| `GET /play/hls/{name}/index.m3u8` | the same, at the address of earlier versions |
+| `GET /streams` | the streams and their playlist URLs as JSON |
+| `GET /stream/url?url=rtsp://...` | `{"playlist": "/stream/hls/url-.../index.m3u8"}` for any RTSP URL |
+| `GET /stream/player/{name}` | player page; `?embed=1` is the bare player for an `<iframe>` |
+| `GET /grid` | every camera on one page; `?streams=a,b` picks some |
+
+Details and examples: [doc/api.md](doc/api.md). `/stream/url` connects to
+whatever URL the client sends; do not expose it to untrusted networks.
+
+## Limitations
+
+- **Latency.** About 1 s in players with LL-HLS support; players without
+  it (VLC, most TVs) stay 2–3 segments behind. For less than a second use
+  RTSPtoWebRTC.
+- **Key frames.** Segments start at key frames: set the camera's I-frame
+  interval to 1–2 s. Parts do not need key frames.
+- **Codecs.** Video: H.264, H.265. Audio: AAC, Opus. G.711 is dropped;
+  MJPEG is not supported. H.265 plays in Safari, and in Chrome/Edge with a
+  hardware decoder.
+- **Segments are fMP4**, not MPEG-TS (HLS version 7). Every current
+  player supports them; very old set-top boxes may not.
+- **No recording, no DVR window** beyond the segments in the playlist.
+
+## Development
+
 ```bash
-$ go build .
+go test -race ./...
 ```
 
-## Team
+The tests run the server against a fake camera, fetch playlists and
+segments over HTTP and check the media with `ffprobe` when it is
+installed.
 
-Deepch - https://github.com/deepch streaming developer
+## License
 
-Dmitry - https://github.com/vdalex25 web developer
-
-## Worked Browser
-
-1) Safari - Mac OS
-2) Chrome - Mac OS
-3) Safari - IOS
-
-## Other Example
-
-Examples of working with video on golang
-
-- [RTSPtoWeb](https://github.com/deepch/RTSPtoWeb)
-- [RTSPtoWebRTC](https://github.com/deepch/RTSPtoWebRTC)
-- [RTSPtoWSMP4f](https://github.com/deepch/RTSPtoWSMP4f)
-- [RTSPtoImage](https://github.com/deepch/RTSPtoImage)
-- [RTSPtoHLS](https://github.com/deepch/RTSPtoHLS)
-- [RTSPtoHLSLL](https://github.com/deepch/RTSPtoHLSLL)
-
-[![paypal.me/AndreySemochkin](https://ionicabizau.github.io/badges/paypal.svg)](https://www.paypal.me/AndreySemochkin) - You can make one-time donations via PayPal. I'll probably buy a ~~coffee~~ tea. :tea:
+MIT. The player uses [hls.js](https://github.com/video-dev/hls.js)
+(Apache 2.0, [license](web/static/js/hls.js-LICENSE.txt)).
+Authors: [deepch](https://github.com/deepch) (streaming),
+[vdalex25](https://github.com/vdalex25) (web).
