@@ -3,3 +3,6 @@
 
 bin/
 certs/
+/dist/
+/rtsptohlsll
+/rtsptohlsll.exe
