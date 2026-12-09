@@ -2,7 +2,7 @@ module github.com/deepch/RTSPtoHLSLL
 
 go 1.26.0
 
-require github.com/deepch/vdk v0.0.32
+require github.com/deepch/vdk v0.0.34
 
 require (
 	golang.org/x/crypto v0.60.0
