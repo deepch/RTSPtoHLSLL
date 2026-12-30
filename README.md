@@ -1,4 +1,14 @@
+**English** · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Deutsch](README.de.md) · [Français](README.fr.md)
+
 # RTSPtoHLSLL
+
+[![Go 1.26.0](https://img.shields.io/badge/Go-1.26.0-007d9c)](go.mod) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+[Guide](doc/guide.md) · [API](doc/api.md) · [Configuration](config.json) · [Compose](doc/compose.yaml) · [Downloads v1.0.0](https://github.com/deepch/RTSPtoHLSLL/releases/tag/v1.0.0) (`./rtsptohlsll -version`)
+
+**Media path** · RTSP → LL-HLS · H.264 / H.265 · AAC / Opus
+
+Play partial segments to reduce latency. Use HTTPS for HTTP/2.
 
 Serve RTSP cameras as Low-Latency HLS: about one second behind the
 camera in browsers and on iPhones, plain HLS for every other player. The
@@ -115,7 +125,7 @@ flowchart LR
   },
   "streams": {
     "garage": {
-      "url": "rtsp://user:password@192.168.1.10:554/Streaming/Channels/101",
+      "url": "rtsp://127.0.0.1:554/Streaming/Channels/101",
       "on_demand": true,
       "disable_audio": false,
       "udp": false,
@@ -199,3 +209,60 @@ MIT. The player uses [hls.js](https://github.com/video-dev/hls.js)
 (Apache 2.0, [license](web/static/js/hls.js-LICENSE.txt)).
 Authors: [deepch](https://github.com/deepch) (streaming),
 [vdalex25](https://github.com/vdalex25) (web).
+
+## Local setup · Go 1.26.0+
+
+Use a test source you control. Keep credentials outside the checkout. Run one server at a time. Replace the example address with your own source before sharing this service.
+
+```sh
+git clone https://github.com/deepch/RTSPtoHLSLL.git
+cd RTSPtoHLSLL
+go run . -config config.json
+```
+
+### Local sample · [config.json](config.json)
+
+```json
+{
+  "server": {
+    "http_port": ":8083"
+  },
+  "streams": {
+    "H264_AAC": {
+      "on_demand": false,
+      "url": "rtsp://127.0.0.1:8554/demo"
+    }
+  }
+}
+```
+
+Start [MediaMTX](https://github.com/bluenviron/mediamtx) on the same host, then run this synthetic publisher in a separate terminal. Stop it with Ctrl+C.
+
+```sh
+ffmpeg -re -f lavfi -i testsrc2=size=640x360:rate=25 -c:v libx264 -bf 0 -g 25 -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/demo
+```
+
+Open the page below. Check the first keyframe, codec support and firewall rules if the player stays blank.
+
+<http://127.0.0.1:8083/stream/player/H264_AAC> · [API](doc/api.md) `GET /stream/hls/H264_AAC/index.m3u8`
+
+> The dynamic URL limit (1024 entries, 24 hours idle, HTTP 503 at capacity) applies to the branch after v1.0.0.
+
+### Docker Compose · Linux
+
+Build the image locally. The Compose example uses host networking on Linux. Use a private network.
+
+```sh
+docker compose -f doc/compose.yaml up --build
+```
+
+In a container, loopback points to the container. For a source on the host, use a reachable address in a private copy of the configuration.
+
+### Verify the checkout
+
+```sh
+go test -short ./...
+python3 .github/check_docs.py
+```
+
+Related projects · [RTSPtoWeb](https://github.com/deepch/RTSPtoWeb) · [RTSPtoWebRTC](https://github.com/deepch/RTSPtoWebRTC) · [vdk](https://github.com/deepch/vdk) · [MIT](LICENSE)
